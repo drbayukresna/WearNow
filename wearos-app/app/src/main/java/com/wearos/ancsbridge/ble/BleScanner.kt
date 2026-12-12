@@ -53,7 +53,7 @@ class BleScanner(private val context: Context) {
         }
 
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .build()
 
         // Scan specifically for the companion app's service UUID

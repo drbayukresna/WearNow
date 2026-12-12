@@ -1,0 +1,118 @@
+name: Release Wear OS OTA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name (e.g. 1.1.0)'
+        required: true
+      version_code:
+        description: 'Monotonic integer versionCode (optional)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION_NAME="${{ github.event.inputs.version_name }}"
+            TAG_NAME="v${VERSION_NAME#v}"
+            VERSION_NAME="${VERSION_NAME#v}"
+            INPUT_CODE="${{ github.event.inputs.version_code }}"
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+            INPUT_CODE=""
+          fi
+
+          if [ -n "$INPUT_CODE" ]; then
+            VERSION_CODE="$INPUT_CODE"
+          else
+            VERSION_CODE=$(( ${{ github.run_number }} + 1 ))
+          fi
+
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore (if configured)
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > wearos-app/release.jks
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Wear OS Release APK
+        working-directory: wearos-app
+        env:
+          KEYSTORE_FILE: ${{ steps.keystore.outputs.has_keystore == 'true' && 'release.jks' || '' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -POTA_VERSION_CODE=${{ steps.meta.outputs.version_code }} \
+            -POTA_VERSION_NAME=${{ steps.meta.outputs.version_name }} \
+            -POTA_GITHUB_OWNER=${{ github.repository_owner }} \
+            -POTA_GITHUB_REPO=${{ github.event.repository.name }}
+
+      - name: Package OTA APK and manifest
+        id: pkg
+        shell: bash
+        run: |
+          mkdir -p ota-dist
+          APK_SRC="wearos-app/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            APK_SRC=$(find wearos-app/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+          APK_NAME="wearnow-wearos-v${{ steps.meta.outputs.version_name }}.apk"
+          cp "$APK_SRC" "ota-dist/$APK_NAME"
+          SHA256=$(sha256sum "ota-dist/$APK_NAME" | awk '{print $1}')
+          cat <<EOF > ota-dist/ota-manifest.json
+          {
+            "versionCode": ${{ steps.meta.outputs.version_code }},
+            "versionName": "${{ steps.meta.outputs.version_name }}",
+            "apkAssetName": "$APK_NAME",
+            "sha256": "$SHA256",
+            "changelog": "WearNow Wear OS v${{ steps.meta.outputs.version_name }} (build ${{ steps.meta.outputs.version_code }})"
+          }
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: WearNow v${{ steps.meta.outputs.version_name }}
+          generate_release_notes: true
+          files: |
+            ota-dist/*.apk
+            ota-dist/ota-manifest.json

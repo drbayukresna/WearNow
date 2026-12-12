@@ -1,8 +1,8 @@
-# WearBridge (package: com.wearos.ancsbridge)
+# WearNow (package: com.wearos.ancsbridge)
 
 iPhone → Wear OS notification mirroring via BLE/ANCS. All local, no cloud relay.
 
-**Display Name**: WearBridge (package names unchanged: `com.wearos.ancsbridge`)
+**Display Name**: WearNow (package names unchanged: `com.wearos.ancsbridge`)
 **iOS Bundle ID**: `com.wearos.ancsbridge.companion`
 
 ## Commands

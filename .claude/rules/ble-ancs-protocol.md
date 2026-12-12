@@ -25,7 +25,7 @@
 - `autoConnect=true` in `connectGatt()` for bonded devices (chipset whitelist, battery efficient)
 - Exponential backoff: 3s → 6s → 12s → 30s cap
 - `START_STICKY` service + `BootReceiver` for persistence
-- `getBondedIPhone()` matches device names containing "iPhone", "AncsBrid", "AncsBridge", "WearBrid", "WearBridge"
+- `getBondedIPhone()` matches device names containing "iPhone", "AncsBrid", "AncsBridge", "WearBrid", "WearBridge", "WearNow"
 - GAP Device Name characteristic (0x2A00) read after ANCS connects for real iPhone name
 
 ## Silent/Pre-existing Notification Handling
@@ -68,8 +68,8 @@ When a call is answered on the iPhone, the watch overlay transitions from "Incom
 ## Quick Reply Flow
 
 1. Watch: user taps quick reply → ANCS negative action + BLE write to quick reply characteristic
-2. iPhone: `PeripheralManager` receives write → opens `shortcuts://run-shortcut?name=WearBridge%20Reply`
-3. User creates iOS Shortcut "WearBridge Reply" to send SMS/iMessage with the input text
+2. iPhone: `PeripheralManager` receives write → opens `shortcuts://run-shortcut?name=WearNow%20Reply`
+3. User creates iOS Shortcut "WearNow Reply" to send SMS/iMessage with the input text
 
 ## iPhone Companion App Watch Detection
 

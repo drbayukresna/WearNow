@@ -75,7 +75,7 @@ struct QuickReplySettingsView: View {
                         .font(.subheadline)
                         .fontWeight(.semibold)
 
-                    Text("To auto-send replies, create an iOS Shortcut named **\"WearBridge Reply\"** with these steps:")
+                    Text("To auto-send replies, create an iOS Shortcut named **\"WearNow Reply\"** with these steps:")
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -98,7 +98,7 @@ struct QuickReplySettingsView: View {
             } header: {
                 Text("Siri Shortcut")
             } footer: {
-                Text("When you decline a call with a reply on your watch, WearBridge sends the caller name and message to this Shortcut via Bluetooth.")
+                Text("When you decline a call with a reply on your watch, WearNow sends the caller name and message to this Shortcut via Bluetooth.")
             }
         }
         .navigationTitle("Quick Reply")

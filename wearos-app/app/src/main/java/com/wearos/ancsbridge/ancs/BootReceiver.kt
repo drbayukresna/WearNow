@@ -6,7 +6,7 @@ import android.content.Intent
 import android.util.Log
 
 /**
- * Restarts AncsService after device boot if a bonded iPhone exists.
+ * Restarts AncsService after device boot or after an OTA self-update replaces the APK.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -15,12 +15,15 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            Log.i(TAG, "Boot completed, starting AncsService")
-            val serviceIntent = Intent(context, AncsService::class.java).apply {
-                action = AncsService.ACTION_RECONNECT
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                Log.i(TAG, "Received ${intent.action}, starting AncsService")
+                val serviceIntent = Intent(context, AncsService::class.java).apply {
+                    action = AncsService.ACTION_RECONNECT
+                }
+                context.startForegroundService(serviceIntent)
             }
-            context.startForegroundService(serviceIntent)
         }
     }
 }

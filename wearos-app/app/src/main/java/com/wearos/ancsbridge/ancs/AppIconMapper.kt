@@ -1,13 +1,18 @@
 package com.wearos.ancsbridge.ancs
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.Icon
+import androidx.core.content.ContextCompat
 import com.wearos.ancsbridge.R
 import com.wearos.ancsbridge.ble.AncsConstants
 
 /**
- * Maps iOS app bundle IDs to bundled drawable icons.
- * Falls back to category-based generic icons for unknown apps.
+ * Maps iOS app bundle IDs to bundled drawable icons and brand colors.
+ * Provides High-Res / Full Color Bitmaps for Wear OS notification LargeIcon.
  */
 object AppIconMapper {
 
@@ -44,6 +49,7 @@ object AppIconMapper {
         "net.whatsapp.WhatsApp" to R.drawable.ic_whatsapp,
         "net.whatsapp.WhatsAppSMB" to R.drawable.ic_whatsapp,
         "org.telegram.Telegram" to R.drawable.ic_telegram,
+        "ph.telegra.Telegraph" to R.drawable.ic_telegram,
         "com.facebook.Messenger" to R.drawable.ic_messenger,
         "org.whispersystems.signal" to R.drawable.ic_signal,
         "com.slack.Slack" to R.drawable.ic_slack,
@@ -121,6 +127,35 @@ object AppIconMapper {
         "com.github.stormcrow" to R.drawable.ic_notification_default,
     )
 
+    // Vibrant Brand Colors (Hex)
+    private val appBrandColorMap = mapOf(
+        "net.whatsapp.WhatsApp" to Color.parseColor("#25D366"),
+        "net.whatsapp.WhatsAppSMB" to Color.parseColor("#25D366"),
+        "com.apple.MobileSMS" to Color.parseColor("#34C759"),
+        "com.apple.mobilephone" to Color.parseColor("#34C759"),
+        "com.apple.facetime" to Color.parseColor("#34C759"),
+        "com.apple.mobilemail" to Color.parseColor("#007AFF"),
+        "com.google.Gmail" to Color.parseColor("#EA4335"),
+        "com.microsoft.Office.Outlook" to Color.parseColor("#0078D4"),
+        "org.telegram.Telegram" to Color.parseColor("#24A1DE"),
+        "ph.telegra.Telegraph" to Color.parseColor("#24A1DE"),
+        "org.whispersystems.signal" to Color.parseColor("#3A76F0"),
+        "com.facebook.Messenger" to Color.parseColor("#0084FF"),
+        "com.burbn.instagram" to Color.parseColor("#E1306C"),
+        "com.burbn.barcelona" to Color.parseColor("#000000"),
+        "com.slack.Slack" to Color.parseColor("#4A154B"),
+        "com.hammerandchisel.discord" to Color.parseColor("#5865F2"),
+        "com.atebits.Tweetie2" to Color.parseColor("#1DA1F2"),
+        "com.spotify.client" to Color.parseColor("#1DB954"),
+        "com.google.ios.youtube" to Color.parseColor("#FF0000"),
+        "com.apple.mobilecal" to Color.parseColor("#FF3B30"),
+        "com.google.calendar" to Color.parseColor("#4285F4"),
+        "com.apple.reminders" to Color.parseColor("#FF9500"),
+        "com.apple.mobilenotes" to Color.parseColor("#F5A623"),
+        "com.apple.Health" to Color.parseColor("#FF2D55"),
+        "com.apple.Fitness" to Color.parseColor("#BAFF00")
+    )
+
     // Category-based fallback icons
     private val categoryIconMap = mapOf(
         AncsConstants.CATEGORY_INCOMING_CALL to R.drawable.ic_phone,
@@ -136,19 +171,64 @@ object AppIconMapper {
         AncsConstants.CATEGORY_ENTERTAINMENT to R.drawable.ic_entertainment,
     )
 
-    /**
-     * Get the icon resource ID for an app.
-     */
+    private val categoryColorMap = mapOf(
+        AncsConstants.CATEGORY_INCOMING_CALL to Color.parseColor("#34C759"),
+        AncsConstants.CATEGORY_MISSED_CALL to Color.parseColor("#FF3B30"),
+        AncsConstants.CATEGORY_SOCIAL to Color.parseColor("#5856D6"),
+        AncsConstants.CATEGORY_SCHEDULE to Color.parseColor("#FF9500"),
+        AncsConstants.CATEGORY_EMAIL to Color.parseColor("#007AFF"),
+        AncsConstants.CATEGORY_HEALTH_FITNESS to Color.parseColor("#FF2D55")
+    )
+
     fun getIconResId(appIdentifier: String, categoryId: Int): Int {
         return appIconMap[appIdentifier]
             ?: categoryIconMap[categoryId]
             ?: R.drawable.ic_notification_default
     }
 
-    /**
-     * Get an Icon object for use in notifications.
-     */
+    fun getBrandColor(appIdentifier: String, categoryId: Int): Int {
+        return appBrandColorMap[appIdentifier]
+            ?: categoryColorMap[categoryId]
+            ?: Color.parseColor("#5A6578")
+    }
+
     fun getIcon(context: Context, appIdentifier: String, categoryId: Int): Icon {
         return Icon.createWithResource(context, getIconResId(appIdentifier, categoryId))
+    }
+
+    /**
+     * Creates a crisp, full-color circular bitmap of the app icon
+     * for use in NotificationCompat.Builder.setLargeIcon().
+     */
+    fun createColoredLargeIconBitmap(
+        context: Context,
+        appIdentifier: String,
+        categoryId: Int,
+        sizePx: Int = 128
+    ): Bitmap {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val brandColor = getBrandColor(appIdentifier, categoryId)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = brandColor
+            style = Paint.Style.FILL
+        }
+
+        // Circular background filled with authentic brand color
+        val radius = sizePx / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+
+        // Draw centered icon with padding
+        val iconResId = getIconResId(appIdentifier, categoryId)
+        val drawable = ContextCompat.getDrawable(context, iconResId)
+        if (drawable != null) {
+            val padding = (sizePx * 0.22f).toInt()
+            drawable.setBounds(padding, padding, sizePx - padding, sizePx - padding)
+            drawable.setTint(Color.WHITE)
+            drawable.draw(canvas)
+        }
+
+        return bitmap
     }
 }

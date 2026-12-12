@@ -64,3 +64,18 @@ Package.resolved
 *.tmp
 *.bak
 *.orig
+
+# Signing & OTA Secrets
+*.jks
+*.keystore
+*.p12
+keystore.properties
+upload-github-secrets.ps1
+*.b64
+
+# Local Tools & Temp Dumps
+node_modules/
+tools/aar_temp/
+tools/apk_temp/
+tools/apk_temp_v2/
+tools/tether_source/

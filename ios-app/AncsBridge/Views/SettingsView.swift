@@ -61,7 +61,7 @@ struct SettingsView: View {
                 } header: {
                     Text("About")
                 } footer: {
-                    Text("WearBridge uses Apple's ANCS to forward notifications over Bluetooth. All data stays local.")
+                    Text("WearNow uses Apple's ANCS to forward notifications over Bluetooth. All data stays local.")
                 }
             }
             .navigationTitle("Settings")

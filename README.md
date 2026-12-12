@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="master-docs/AppleToWearOS/icon-light.png" width="120" alt="WearBridge icon" />
+  <img src="master-docs/AppleToWearOS/icon-light.png" width="120" alt="WearNow icon" />
 </p>
 
-# WearBridge
+# WearNow
 
 Mirror iPhone notifications to Wear OS watches over Bluetooth Low Energy using Apple's ANCS (Apple Notification Center Service) protocol. Fully local — no cloud relay, no companion phone app required.
 

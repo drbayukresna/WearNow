@@ -3,7 +3,7 @@ package com.wearos.ancsbridge.ble
 import java.util.UUID
 
 /**
- * Apple Notification Center Service (ANCS) protocol constants.
+ * Apple Notification Center Service (ANCS) protocol constants and standard Bluetooth SIG UUIDs.
  * Reference: https://developer.apple.com/library/archive/documentation/CoreBluetooth/Reference/AppleNotificationCenterServiceSpecification/Specification/Specification.html
  */
 object AncsConstants {
@@ -19,6 +19,14 @@ object AncsConstants {
 
     // Call State Characteristic UUID (readable, notifiable — iPhone pushes call state to watch)
     val CALL_STATE_CHARACTERISTIC_UUID: UUID = UUID.fromString("A0E3D5B4-4C6F-4E8A-9B2D-7F1E3A5C8D0B")
+
+    // Standard Battery Service UUID & Characteristic (0x180F & 0x2A19)
+    val BATTERY_SERVICE_UUID: UUID = UUID.fromString("0000180F-0000-1000-8000-00805F9B34FB")
+    val BATTERY_LEVEL_CHAR_UUID: UUID = UUID.fromString("00002A19-0000-1000-8000-00805F9B34FB")
+
+    // Standard Heart Rate Service UUID & Characteristic (0x180D & 0x2A37)
+    val HEART_RATE_SERVICE_UUID: UUID = UUID.fromString("0000180D-0000-1000-8000-00805F9B34FB")
+    val HEART_RATE_MEASUREMENT_CHAR_UUID: UUID = UUID.fromString("00002A37-0000-1000-8000-00805F9B34FB")
 
     // Call state values (matches iOS BLEConstants)
     const val CALL_STATE_IDLE: Byte = 0x00
@@ -96,4 +104,35 @@ object AncsConstants {
     const val ERROR_INVALID_COMMAND = 0xA1
     const val ERROR_INVALID_PARAMETER = 0xA2
     const val ERROR_ACTION_FAILED = 0xA3
+
+    // Apple Media Service (AMS) UUIDs
+    val AMS_SERVICE_UUID: UUID = UUID.fromString("89D35023-0F36-433A-8C0E-3F4DAF7B6651")
+    val AMS_REMOTE_COMMAND_UUID: UUID = UUID.fromString("9B3C81D8-57B1-4A8A-B8DF-FB3ED83E2A0D")
+    val AMS_ENTITY_UPDATE_UUID: UUID = UUID.fromString("2F7DD41B-3011-4E38-9962-9A339826392B")
+    val AMS_ENTITY_ATTRIBUTE_UUID: UUID = UUID.fromString("C6B2F38C-23AB-4618-83F0-7E11130F99CD")
+
+    // AMS Remote Commands
+    const val AMS_CMD_PLAY: Byte = 0
+    const val AMS_CMD_PAUSE: Byte = 1
+    const val AMS_CMD_TOGGLE_PLAY_PAUSE: Byte = 2
+    const val AMS_CMD_NEXT_TRACK: Byte = 3
+    const val AMS_CMD_PREVIOUS_TRACK: Byte = 4
+    const val AMS_CMD_VOLUME_UP: Byte = 5
+    const val AMS_CMD_VOLUME_DOWN: Byte = 6
+
+    // AMS Entity IDs
+    const val AMS_ENTITY_ID_PLAYER: Byte = 0
+    const val AMS_ENTITY_ID_QUEUE: Byte = 1
+    const val AMS_ENTITY_ID_TRACK: Byte = 2
+
+    // AMS Track Attributes
+    const val AMS_TRACK_ATTR_ARTIST: Byte = 0
+    const val AMS_TRACK_ATTR_ALBUM: Byte = 1
+    const val AMS_TRACK_ATTR_TITLE: Byte = 2
+    const val AMS_TRACK_ATTR_DURATION: Byte = 3
+
+    // AMS Player Attributes
+    const val AMS_PLAYER_ATTR_NAME: Byte = 0
+    const val AMS_PLAYER_ATTR_PLAYBACK_INFO: Byte = 1
+    const val AMS_PLAYER_ATTR_VOLUME: Byte = 2
 }

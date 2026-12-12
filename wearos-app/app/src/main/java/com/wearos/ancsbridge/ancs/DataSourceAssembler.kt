@@ -134,21 +134,15 @@ class DataSourceAssembler {
         // Parse attribute tuples
         while (state == State.READING_ATTRIBUTES && currentAttrIndex < expectedAttributes.size) {
             if (currentAttrId == -1) {
-                // Start reading a new attribute
-                if (offset >= bytes.size) break
-
-                currentAttrId = bytes[offset].toInt() and 0xFF
-                offset++
-
-                // Read 2-byte length
-                if (offset + 1 >= bytes.size) {
-                    // Need more data for length
+                // Must have at least 3 bytes for [AttrID (1)] [Length (2 LE)]
+                if (offset + 3 > bytes.size) {
                     compactBuffer(bytes, offset)
                     return null
                 }
 
-                currentAttrLength = readUInt16LE(bytes, offset)
-                offset += 2
+                currentAttrId = bytes[offset].toInt() and 0xFF
+                currentAttrLength = readUInt16LE(bytes, offset + 1)
+                offset += 3
                 currentAttrBytesRead = 0
                 currentAttrData.reset()
             }
@@ -165,7 +159,7 @@ class DataSourceAssembler {
             }
 
             if (currentAttrBytesRead >= currentAttrLength) {
-                // Attribute complete
+                // Attribute complete (handles currentAttrLength == 0 as well)
                 val value = currentAttrData.toString(Charsets.UTF_8.name())
                 attributes[currentAttrId] = value
                 Log.d(TAG, "Attribute $currentAttrId = \"$value\" (${currentAttrLength} bytes)")
@@ -176,7 +170,7 @@ class DataSourceAssembler {
                 currentAttrData.reset()
                 currentAttrIndex++
             } else {
-                // Need more data
+                // Need more data for this attribute's value
                 compactBuffer(bytes, offset)
                 return null
             }

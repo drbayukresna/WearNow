@@ -9,8 +9,7 @@ import android.bluetooth.BluetoothProfile
 import android.util.Log
 
 /**
- * BluetoothGattCallback implementation that routes ANCS characteristic changes
- * to the appropriate handlers.
+ * Handles Bluetooth GATT callbacks for the ANCS connection.
  */
 @SuppressLint("MissingPermission")
 class GattCallback(
@@ -23,7 +22,8 @@ class GattCallback(
     private val onCharacteristicWritten: (BluetoothGattCharacteristic, Int) -> Unit,
     private val onMtuChanged: (Int, Int) -> Unit,
     private val onCharacteristicReadCallback: ((BluetoothGattCharacteristic, ByteArray) -> Unit)? = null,
-    private val onCallStateChanged: ((ByteArray) -> Unit)? = null
+    private val onCallStateChanged: ((ByteArray) -> Unit)? = null,
+    private val onAmsEntityUpdate: ((ByteArray) -> Unit)? = null
 ) : BluetoothGattCallback() {
 
     companion object {
@@ -31,21 +31,21 @@ class GattCallback(
     }
 
     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-        Log.d(TAG, "Connection state changed: status=$status newState=$newState")
+        Log.d(TAG, "Connection state change: status=$status, newState=$newState")
         when (newState) {
             BluetoothProfile.STATE_CONNECTED -> {
-                Log.i(TAG, "Connected to ${gatt.device.address}")
+                Log.i(TAG, "GATT connected to ${gatt.device.address}")
                 onConnected(gatt)
             }
             BluetoothProfile.STATE_DISCONNECTED -> {
-                Log.i(TAG, "Disconnected from ${gatt.device.address} status=$status")
+                Log.i(TAG, "GATT disconnected from ${gatt.device.address}, status=$status")
                 onDisconnected(gatt, status)
             }
         }
     }
 
     override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-        Log.d(TAG, "Services discovered: status=$status count=${gatt.services.size}")
+        Log.d(TAG, "Services discovered: status=$status")
         if (status == BluetoothGatt.GATT_SUCCESS) {
             gatt.services.forEach { service ->
                 Log.d(TAG, "  Service: ${service.uuid}")
@@ -54,6 +54,7 @@ class GattCallback(
         onServicesDiscoveredCallback(gatt, status)
     }
 
+    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onCharacteristicChanged(
         gatt: BluetoothGatt,
@@ -85,6 +86,17 @@ class GattCallback(
                 Log.d(TAG, "Call State: ${data.toHexString()}")
                 onCallStateChanged?.invoke(data)
             }
+            AncsConstants.BATTERY_LEVEL_CHAR_UUID.toString().uppercase() -> {
+                Log.d(TAG, "Battery Level characteristic changed: ${data.toHexString()}")
+                onCharacteristicReadCallback?.invoke(
+                    BluetoothGattCharacteristic(AncsConstants.BATTERY_LEVEL_CHAR_UUID, 0, 0),
+                    data
+                )
+            }
+            AncsConstants.AMS_ENTITY_UPDATE_UUID.toString().uppercase() -> {
+                Log.d(TAG, "AMS Entity Update: ${data.size} bytes")
+                onAmsEntityUpdate?.invoke(data)
+            }
             else -> {
                 Log.d(TAG, "Unknown characteristic changed: $uuid")
             }
@@ -100,6 +112,7 @@ class GattCallback(
         onDescriptorWritten(descriptor, status)
     }
 
+    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onCharacteristicWrite(
         gatt: BluetoothGatt,
@@ -110,6 +123,7 @@ class GattCallback(
         onCharacteristicWritten(characteristic, status)
     }
 
+    @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun onCharacteristicRead(
         gatt: BluetoothGatt,
@@ -119,6 +133,18 @@ class GattCallback(
         if (status == BluetoothGatt.GATT_SUCCESS) {
             val value = characteristic.value ?: return
             Log.d(TAG, "Characteristic read: ${characteristic.uuid} (${value.size} bytes)")
+            onCharacteristicReadCallback?.invoke(characteristic, value)
+        }
+    }
+
+    override fun onCharacteristicRead(
+        gatt: BluetoothGatt,
+        characteristic: BluetoothGattCharacteristic,
+        value: ByteArray,
+        status: Int
+    ) {
+        if (status == BluetoothGatt.GATT_SUCCESS) {
+            Log.d(TAG, "Characteristic read modern API: ${characteristic.uuid} (${value.size} bytes)")
             onCharacteristicReadCallback?.invoke(characteristic, value)
         }
     }

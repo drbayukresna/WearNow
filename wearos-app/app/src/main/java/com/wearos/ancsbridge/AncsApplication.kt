@@ -18,10 +18,11 @@ class AncsApplication : Application() {
 
         // Delete ALL old channel versions so settings take effect.
         // Android caches channel settings permanently once created.
-        val oldVersions = listOf("", "_v2", "_v3", "_v4", "_v5", "_v6")
+        val oldVersions = listOf("", "_v2", "_v3", "_v4", "_v5", "_v6", "_v7", "_v8")
         val channelNames = listOf(
             "ancs_service", "ancs_incoming_call", "ancs_messages",
-            "ancs_email", "ancs_social", "ancs_schedule", "ancs_other"
+            "ancs_email", "ancs_social", "ancs_schedule", "ancs_other",
+            "ancs_tray_mirror"
         )
         for (v in oldVersions) {
             for (name in channelNames) {
@@ -35,10 +36,22 @@ class AncsApplication : Application() {
         val channels = listOf(
             NotificationChannel(
                 CHANNEL_SERVICE,
-                "WearBridge Service",
+                "WearNow Service",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Background connection to iPhone"
+                setShowBadge(false)
+            },
+
+            NotificationChannel(
+                CHANNEL_TRAY_MIRROR,
+                "Notification Tray Mirror",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Stores notifications in the watch tray after Apple Watch overlay alert"
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
 
             NotificationChannel(
@@ -57,6 +70,7 @@ class AncsApplication : Application() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "iMessage, WhatsApp, and other messaging apps"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
 
             NotificationChannel(
@@ -65,6 +79,7 @@ class AncsApplication : Application() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Email notifications"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
 
             NotificationChannel(
@@ -73,6 +88,7 @@ class AncsApplication : Application() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Social media notifications"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
 
             NotificationChannel(
@@ -82,6 +98,7 @@ class AncsApplication : Application() {
             ).apply {
                 description = "Calendar reminders, alarms, and timers from iPhone"
                 setBypassDnd(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             },
 
             NotificationChannel(
@@ -90,6 +107,7 @@ class AncsApplication : Application() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Other notifications"
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )
 
@@ -99,8 +117,9 @@ class AncsApplication : Application() {
     companion object {
         // Channel IDs are versioned — bump the suffix when changing channel settings
         // because Android caches channel settings permanently once created.
-        private const val CHANNEL_VERSION = "v7"
+        private const val CHANNEL_VERSION = "v9"
         const val CHANNEL_SERVICE = "ancs_service_$CHANNEL_VERSION"
+        const val CHANNEL_TRAY_MIRROR = "ancs_tray_mirror_$CHANNEL_VERSION"
         const val CHANNEL_INCOMING_CALL = "ancs_incoming_call_$CHANNEL_VERSION"
         const val CHANNEL_MESSAGES = "ancs_messages_$CHANNEL_VERSION"
         const val CHANNEL_EMAIL = "ancs_email_$CHANNEL_VERSION"
