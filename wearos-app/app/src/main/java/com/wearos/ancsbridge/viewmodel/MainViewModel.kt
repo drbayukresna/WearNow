@@ -50,6 +50,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isMeasuringVitals: StateFlow<Boolean> = AncsService.isMeasuringVitals
     val vitalsCountdown: StateFlow<Int> = AncsService.vitalsCountdown
     val isWebServerRunning: StateFlow<Boolean> = AncsService.isWebServerRunning
+    val webServerPin: StateFlow<String?> = AncsService.webServerPin
+    val isWatchOnBody: StateFlow<Boolean> = AncsService.isWatchOnBody
     val mediaState: StateFlow<MediaState> = AncsService.sharedMediaState
 
     // Smartwatch BLE Advertiser & Peripheral Manager

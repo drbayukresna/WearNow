@@ -11,6 +11,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.wearos.ancsbridge.ams.AmsManager
+import com.wearos.ancsbridge.model.AppFilterManager
 import com.wearos.ancsbridge.model.ConnectionState
 import com.wearos.ancsbridge.model.PairedDeviceStore
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +48,7 @@ class BleConnectionManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     val pairedDeviceStore = PairedDeviceStore(context)
+    private val appFilterManager = AppFilterManager(context)
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -77,7 +79,7 @@ class BleConnectionManager(private val context: Context) {
     private var autoReconnect = true
 
     // CCCD write queue — must serialize descriptor writes
-    private val descriptorWriteQueue = LinkedList<Pair<BluetoothGattCharacteristic, BluetoothGattDescriptor>>()
+    private val descriptorWriteQueue = LinkedList<Triple<BluetoothGattCharacteristic, BluetoothGattDescriptor, ByteArray>>()
     private var isWritingDescriptor = false
 
     private var serviceDiscoveryRetries = 0
@@ -242,7 +244,11 @@ class BleConnectionManager(private val context: Context) {
                 amsRemoteCommandChar = amsService.getCharacteristic(AncsConstants.AMS_REMOTE_COMMAND_UUID)
                 amsEntityUpdateChar = amsService.getCharacteristic(AncsConstants.AMS_ENTITY_UPDATE_UUID)
                 amsEntityAttrChar = amsService.getCharacteristic(AncsConstants.AMS_ENTITY_ATTRIBUTE_UUID)
-                amsManager.setup(gatt, amsRemoteCommandChar, amsEntityUpdateChar, amsEntityAttrChar)
+                if (appFilterManager.isAmsEnabled) {
+                    amsManager.setup(gatt, amsRemoteCommandChar, amsEntityUpdateChar, amsEntityAttrChar)
+                } else {
+                    Log.i(TAG, "AMS disabled by user power preference; skipping setup")
+                }
             }
 
             // Subscribe to Data Source FIRST (Apple recommendation), then Notification Source
@@ -275,22 +281,26 @@ class BleConnectionManager(private val context: Context) {
 
                     // Enqueue remaining optional CCCD subscriptions strictly one by one
                     batteryLevelChar?.let { subscribeToCharacteristic(it) }
-                    amsEntityUpdateChar?.let { subscribeToCharacteristic(it) }
+                    if (appFilterManager.isAmsEnabled) {
+                        amsEntityUpdateChar?.let { subscribeToCharacteristic(it) }
+                    }
                     subscribeToCallState()
 
                     // Run non-urgent characteristic reads sequentially AFTER all descriptor writes finish
                     schedulePostConnectReads()
                 }
                 AncsConstants.AMS_ENTITY_UPDATE_UUID -> {
-                    Log.i(TAG, "Subscribed to AMS Entity Update, registering track & player listeners")
-                    scope.launch {
-                        while (isWritingDescriptor || descriptorWriteQueue.isNotEmpty()) {
-                            delay(120)
+                    if (appFilterManager.isAmsEnabled) {
+                        Log.i(TAG, "Subscribed to AMS Entity Update, registering track & player listeners")
+                        scope.launch {
+                            while (isWritingDescriptor || descriptorWriteQueue.isNotEmpty()) {
+                                delay(120)
+                            }
+                            delay(250)
+                            writeAmsSubscription(amsManager.subscribeToUpdates())
+                            delay(250)
+                            writeAmsSubscription(amsManager.subscribeToPlayerUpdates())
                         }
-                        delay(250)
-                        writeAmsSubscription(amsManager.subscribeToUpdates())
-                        delay(250)
-                        writeAmsSubscription(amsManager.subscribeToPlayerUpdates())
                     }
                 }
             }
@@ -543,16 +553,42 @@ class BleConnectionManager(private val context: Context) {
     private fun subscribeToCharacteristic(characteristic: BluetoothGattCharacteristic) {
         val gatt = this.gatt ?: return
         gatt.setCharacteristicNotification(characteristic, true)
+        enqueueDescriptorWrite(characteristic, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+    }
 
+    private fun unsubscribeFromCharacteristic(characteristic: BluetoothGattCharacteristic) {
+        val gatt = this.gatt ?: return
+        gatt.setCharacteristicNotification(characteristic, false)
+        enqueueDescriptorWrite(characteristic, BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+    }
+
+    private fun enqueueDescriptorWrite(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         val descriptor = characteristic.getDescriptor(AncsConstants.CCCD_UUID)
         if (descriptor == null) {
             Log.e(TAG, "CCCD not found for ${characteristic.uuid}")
             return
         }
 
-        descriptorWriteQueue.add(characteristic to descriptor)
+        descriptorWriteQueue.add(Triple(characteristic, descriptor, value))
         if (!isWritingDescriptor) {
             processDescriptorWriteQueue()
+        }
+    }
+
+    fun setAmsEnabled(enabled: Boolean) {
+        appFilterManager.isAmsEnabled = enabled
+        val currentGatt = gatt
+        val entityChar = amsEntityUpdateChar
+        if (!enabled) {
+            amsManager.clear()
+            if (currentGatt != null && entityChar != null) {
+                unsubscribeFromCharacteristic(entityChar)
+            }
+            Log.i(TAG, "AMS disabled to save BLE traffic")
+        } else if (currentGatt != null && entityChar != null) {
+            amsManager.setup(currentGatt, amsRemoteCommandChar, entityChar, amsEntityAttrChar)
+            subscribeToCharacteristic(entityChar)
+            Log.i(TAG, "AMS re-enabled on active GATT session")
         }
     }
 
@@ -563,14 +599,14 @@ class BleConnectionManager(private val context: Context) {
             isWritingDescriptor = false
             return
         }
-        val (characteristic, descriptor) = descriptorWriteQueue.poll() ?: return
+        val (characteristic, descriptor, value) = descriptorWriteQueue.poll() ?: return
         isWritingDescriptor = true
 
         val initiated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            currentGatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+            currentGatt.writeDescriptor(descriptor, value) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
-            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            descriptor.value = value
             @Suppress("DEPRECATION")
             currentGatt.writeDescriptor(descriptor)
         }
@@ -578,7 +614,7 @@ class BleConnectionManager(private val context: Context) {
         if (!initiated) {
             Log.w(TAG, "writeDescriptor busy for ${characteristic.uuid}, retrying shortly")
             isWritingDescriptor = false
-            descriptorWriteQueue.addFirst(characteristic to descriptor)
+            descriptorWriteQueue.addFirst(Triple(characteristic, descriptor, value))
             scope.launch {
                 delay(250)
                 processDescriptorWriteQueue()

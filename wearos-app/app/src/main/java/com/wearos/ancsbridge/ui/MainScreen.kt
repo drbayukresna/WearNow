@@ -89,6 +89,7 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.Text
 import com.wearos.ancsbridge.health.HealthRecord
+import com.wearos.ancsbridge.model.AppFilterManager
 import com.wearos.ancsbridge.model.ConnectionState
 import com.wearos.ancsbridge.viewmodel.MainViewModel
 
@@ -423,6 +424,7 @@ fun HomeScreen(
     var filterEnabled by remember { mutableStateOf(viewModel.appFilterManager.isFilterEnabled) }
     var wakeScreenEnabled by remember { mutableStateOf(viewModel.appFilterManager.isWakeScreenEnabled) }
     var batterySaverEnabled by remember { mutableStateOf(viewModel.appFilterManager.isBatterySaverEnabled) }
+    var quietHoursEnabled by remember { mutableStateOf(viewModel.appFilterManager.isQuietHoursEnabled) }
 
     var overlaySettingsUnavailable by remember { mutableStateOf(false) }
 
@@ -735,6 +737,33 @@ fun HomeScreen(
                             if (batterySaverEnabled) "Mode Hemat Baterai: AKTIF" else "Mode Hemat Baterai: NORMAL",
                             fontSize = 11.sp,
                             color = if (batterySaverEnabled) Color(0xFF86EFAC) else Color(0xFFE2E8F0)
+                        )
+                    }
+                }
+
+                item(key = "sp3_qh") { Spacer(modifier = Modifier.height(4.dp)) }
+
+                // 5b. Quiet Hours Toggle
+                item(key = "quiet_hours_card") {
+                    val quietRange = "${AppFilterManager.formatMinutesAsHhMm(viewModel.appFilterManager.quietHoursStartMinutes)}-${AppFilterManager.formatMinutesAsHhMm(viewModel.appFilterManager.quietHoursEndMinutes)}"
+                    Button(
+                        onClick = {
+                            HapticManager.playBezelTick(context)
+                            val newMode = !quietHoursEnabled
+                            viewModel.appFilterManager.isQuietHoursEnabled = newMode
+                            quietHoursEnabled = newMode
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (quietHoursEnabled) Color(0xFF312E81) else Color(0xFF334155)
+                        )
+                    ) {
+                        Text(
+                            if (quietHoursEnabled) "Jam Tidur: AKTIF ($quietRange)" else "Jam Tidur: NONAKTIF",
+                            fontSize = 11.sp,
+                            color = if (quietHoursEnabled) Color(0xFFC7D2FE) else Color(0xFFE2E8F0)
                         )
                     }
                 }
@@ -1393,11 +1422,13 @@ fun QrCodeScreen(
 ) {
     val isRunning by viewModel.isWebServerRunning.collectAsState()
     val qrBitmap by viewModel.qrBitmap.collectAsState()
-    val serverUrl = remember { viewModel.getServerUrl() }
+    val serverPin by viewModel.webServerPin.collectAsState()
+    val serverUrl = remember(isRunning) { viewModel.getServerUrl() }
 
-    LaunchedEffect(isRunning, serverUrl) {
+    LaunchedEffect(isRunning, serverUrl, serverPin) {
         if (isRunning && serverUrl != null) {
-            viewModel.prepareQrCode(serverUrl)
+            val qrTarget = if (!serverPin.isNullOrBlank()) "$serverUrl/?pin=$serverPin" else serverUrl
+            viewModel.prepareQrCode(qrTarget)
         } else {
             viewModel.prepareQrCode(null)
         }
@@ -1472,12 +1503,32 @@ fun QrCodeScreen(
                     )
                 }
 
+                if (!serverPin.isNullOrBlank()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .background(Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "PIN: ${serverPin!!.chunked(3).joinToString(" ")}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF86EFAC),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+
                 item {
                     Text(
-                        text = "Scan dengan Kamera iPhone\n(Wi-Fi sama • Auto-sleep 5m)",
+                        text = "Scan QR untuk login otomatis\n(Wi-Fi sama • Auto-sleep 5m)",
                         fontSize = 10.sp,
                         color = Color(0xFF94A3B8),
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 3.dp)
                     )
                 }
             } else {

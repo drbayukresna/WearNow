@@ -91,12 +91,18 @@ class WearWebServer(private val context: Context) {
     val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
     val isRunning: Boolean get() = _isRunningFlow.value
 
+    private val _sessionPinFlow = MutableStateFlow<String?>(null)
+    val sessionPinFlow: StateFlow<String?> = _sessionPinFlow.asStateFlow()
+
     private val appFilterManager = AppFilterManager(context)
     private val database = AppDatabase.getInstance(context)
     private var lastActivityTime = System.currentTimeMillis()
 
     fun start(port: Int = DEFAULT_PORT) {
         if (serverJob != null && serverJob?.isActive == true) return
+
+        val pin = WebAuthHelper.generateSessionPin()
+        _sessionPinFlow.value = pin
 
         serverJob = scope.launch {
             try {
@@ -116,6 +122,7 @@ class WearWebServer(private val context: Context) {
                 Log.w(TAG, "WearWebServer stopped: ${e.message}")
             } finally {
                 _isRunningFlow.value = false
+                _sessionPinFlow.value = null
                 WearNsdManager.unregisterService()
             }
         }
@@ -131,6 +138,7 @@ class WearWebServer(private val context: Context) {
         serverJob?.cancel()
         serverJob = null
         _isRunningFlow.value = false
+        _sessionPinFlow.value = null
         WearNsdManager.unregisterService()
         Log.i(TAG, "WearWebServer stopped (Wi-Fi can sleep)")
     }
@@ -145,14 +153,15 @@ class WearWebServer(private val context: Context) {
         }
     }
 
-    private fun isPassivePollPath(path: String): Boolean =
-        path.startsWith("/api/status") ||
-            path.startsWith("/api/notifications") ||
-            path.startsWith("/api/wa/status") ||
-            path.startsWith("/api/ota/status")
+    private fun isPassivePollPath(cleanPath: String): Boolean =
+        cleanPath == "/api/status" ||
+            cleanPath == "/api/notifications" ||
+            cleanPath == "/api/wa/status" ||
+            cleanPath == "/api/ota/status"
 
     private suspend fun handleClient(socket: Socket) = withContext(Dispatchers.IO) {
         try {
+            socket.soTimeout = 15_000
             val rawIn = BufferedInputStream(socket.getInputStream(), 65536)
             val writer = PrintWriter(socket.getOutputStream(), true)
 
@@ -160,57 +169,174 @@ class WearWebServer(private val context: Context) {
             val parts = requestLine.split(" ")
             if (parts.size < 2) return@withContext
 
-            val method = parts[0]
-            val path = parts[1]
-            if (!isPassivePollPath(path)) {
+            val method = parts[0].uppercase()
+            val rawPath = parts[1]
+            val cleanPath = WebAuthHelper.stripQuery(rawPath)
+            if (!isPassivePollPath(cleanPath)) {
                 resetInactivityTimer()
             }
 
             var contentLength = 0
-            var contentType = ""
+            var cookieHeader: String? = null
+            var pinHeader: String? = null
             var headerLine = readLineFromStream(rawIn)
             while (!headerLine.isNullOrEmpty()) {
-                if (headerLine.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = headerLine.substringAfter(":").trim().toIntOrNull() ?: 0
-                } else if (headerLine.startsWith("Content-Type:", ignoreCase = true)) {
-                    contentType = headerLine.substringAfter(":").trim()
+                val colonIdx = headerLine.indexOf(':')
+                if (colonIdx > 0) {
+                    val key = headerLine.substring(0, colonIdx).trim()
+                    val value = headerLine.substring(colonIdx + 1).trim()
+                    when {
+                        key.equals("Content-Length", ignoreCase = true) -> {
+                            contentLength = value.toIntOrNull() ?: -1
+                        }
+                        key.equals("Cookie", ignoreCase = true) -> {
+                            cookieHeader = value
+                        }
+                        key.equals(WebAuthHelper.HEADER_PIN, ignoreCase = true) -> {
+                            pinHeader = value
+                        }
+                    }
                 }
                 headerLine = readLineFromStream(rawIn)
             }
 
-            if (method == "GET" && path == "/apple-touch-icon.png") {
-                handleAppleTouchIcon(socket.getOutputStream())
+            val maxBodyBytes = WebAuthHelper.maxAllowedBodyBytes(cleanPath)
+            if (contentLength < 0 || contentLength > maxBodyBytes) {
+                sendResponse(
+                    writer,
+                    413,
+                    "application/json",
+                    """{"status":"error","message":"Payload terlalu besar (maks ${maxBodyBytes / 1024} KB)"}"""
+                )
                 return@withContext
             }
 
-            if (method == "GET" && path.startsWith("/api/wa/qr.png")) {
+            if (cleanPath == "/api/upload-apk" || cleanPath == "/api/bulk-upload-avatars") {
+                socket.soTimeout = 60_000
+            }
+
+            // Public static routes needed before/without auth (icons, PWA manifest, BLE pairing info)
+            if (method == "GET" && cleanPath == "/apple-touch-icon.png") {
+                handleAppleTouchIcon(socket.getOutputStream())
+                return@withContext
+            }
+            if (method == "GET" && cleanPath == "/manifest.json") {
+                val manifest = """{
+  "name": "WearNow Controller",
+  "short_name": "WearNow",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1e293b",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}"""
+                sendResponse(writer, 200, "application/json", manifest)
+                return@withContext
+            }
+            if (method == "GET" && cleanPath == "/sw.js") {
+                val sw = """
+self.addEventListener('install', (e) => { self.skipWaiting(); });
+self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
+self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() => caches.match(e.request))); });
+""".trimIndent()
+                sendResponse(writer, 200, "application/javascript", sw)
+                return@withContext
+            }
+            if (method == "GET" && cleanPath == "/pair") {
+                sendResponse(writer, 200, "text/html", getPairingHtml())
+                return@withContext
+            }
+
+            val expectedPin = _sessionPinFlow.value
+            val queryPin = WebAuthHelper.extractQueryParam(rawPath, "pin")
+            val isQueryPinMatch = WebAuthHelper.constantTimeEquals(expectedPin, queryPin)
+            val isAuthorized = WebAuthHelper.isAuthorized(expectedPin, cookieHeader, pinHeader, rawPath)
+
+            // Dashboard landing page: authenticate via ?pin=... from QR scan or show PIN gate
+            if (method == "GET" && (cleanPath == "/" || cleanPath == "/index.html")) {
+                if (isQueryPinMatch && !expectedPin.isNullOrBlank()) {
+                    val cookieHeaderVal = "${WebAuthHelper.COOKIE_NAME}=$expectedPin; Path=/; HttpOnly; SameSite=Strict"
+                    sendResponse(
+                        writer,
+                        200,
+                        "text/html",
+                        getDashboardHtml(),
+                        extraHeaders = listOf("Set-Cookie: $cookieHeaderVal")
+                    )
+                } else if (isAuthorized) {
+                    sendResponse(writer, 200, "text/html", getDashboardHtml())
+                } else {
+                    sendResponse(writer, 200, "text/html", getPinLoginHtml())
+                }
+                return@withContext
+            }
+
+            // Explicit PIN login endpoint
+            if (method == "POST" && cleanPath == "/api/auth") {
+                val authBody = readBodyString(rawIn, contentLength)
+                val submittedPin = runCatching { JSONObject(authBody).optString("pin", "") }.getOrDefault("")
+                if (WebAuthHelper.constantTimeEquals(expectedPin, submittedPin) && !expectedPin.isNullOrBlank()) {
+                    val cookieHeaderVal = "${WebAuthHelper.COOKIE_NAME}=$expectedPin; Path=/; HttpOnly; SameSite=Strict"
+                    sendResponse(
+                        writer,
+                        200,
+                        "application/json",
+                        """{"status":"ok"}""",
+                        extraHeaders = listOf("Set-Cookie: $cookieHeaderVal")
+                    )
+                } else {
+                    delay(400)
+                    sendResponse(writer, 401, "application/json", """{"status":"error","message":"PIN salah"}""")
+                }
+                return@withContext
+            }
+
+            // Enforce session PIN auth for every API, QR, media, and APK upload endpoint
+            if (!isAuthorized) {
+                sendResponse(
+                    writer,
+                    401,
+                    "application/json",
+                    """{"status":"error","message":"Unauthorized: PIN diperlukan"}"""
+                )
+                return@withContext
+            }
+
+            if (method == "GET" && cleanPath == "/api/wa/qr.png") {
                 handleWaQrImage(socket.getOutputStream())
                 return@withContext
             }
 
-            if (method == "POST" && path.startsWith("/api/upload-apk")) {
+            if (method == "POST" && cleanPath == "/api/upload-apk") {
                 handleBinaryApkUpload(rawIn, contentLength, writer)
                 return@withContext
             }
 
-            var body = ""
-            if (contentLength > 0) {
-                val bodyBytes = ByteArray(contentLength)
-                var totalRead = 0
-                while (totalRead < contentLength) {
-                    val r = rawIn.read(bodyBytes, totalRead, contentLength - totalRead)
-                    if (r <= 0) break
-                    totalRead += r
-                }
-                body = String(bodyBytes, 0, totalRead, Charsets.UTF_8)
-            }
-
-            routeRequest(method, path, body, writer)
+            val body = readBodyString(rawIn, contentLength)
+            routeRequest(method, cleanPath, body, writer)
         } catch (e: Exception) {
             Log.w(TAG, "Client handle error: ${e.message}")
         } finally {
             try { socket.close() } catch (_: Exception) {}
         }
+    }
+
+    private fun readBodyString(rawIn: InputStream, contentLength: Int): String {
+        if (contentLength <= 0) return ""
+        val bodyBytes = ByteArray(contentLength)
+        var totalRead = 0
+        while (totalRead < contentLength) {
+            val r = rawIn.read(bodyBytes, totalRead, contentLength - totalRead)
+            if (r <= 0) break
+            totalRead += r
+        }
+        return String(bodyBytes, 0, totalRead, Charsets.UTF_8)
     }
 
     private fun readLineFromStream(input: InputStream): String? {
@@ -305,7 +431,7 @@ class WearWebServer(private val context: Context) {
             paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
             paint.textAlign = android.graphics.Paint.Align.CENTER
             val yPos = (192f / 2f) - ((paint.descent() + paint.ascent()) / 2f)
-            canvas.drawText("WB", 96f, yPos, paint)
+            canvas.drawText("WN", 96f, yPos, paint)
 
             val baos = java.io.ByteArrayOutputStream()
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
@@ -341,39 +467,11 @@ class WearWebServer(private val context: Context) {
 
     private suspend fun routeRequest(method: String, path: String, body: String, writer: PrintWriter) {
         when {
-            method == "GET" && (path == "/" || path == "/index.html") -> {
-                sendResponse(writer, 200, "text/html", getDashboardHtml())
+            method == "GET" && path == "/api/status" -> {
+                sendResponse(writer, 200, "application/json", getStatusJson().toString())
             }
-            method == "GET" && path.startsWith("/pair") -> {
-                sendResponse(writer, 200, "text/html", getPairingHtml())
-            }
-            method == "GET" && path == "/manifest.json" -> {
-                val manifest = """{
-  "name": "WearNow Controller",
-  "short_name": "WearNow",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#1e293b",
-  "icons": [
-    {
-      "src": "/apple-touch-icon.png",
-      "sizes": "192x192",
-      "type": "image/png"
-    }
-  ]
-}"""
-                sendResponse(writer, 200, "application/json", manifest)
-            }
-            method == "GET" && path == "/sw.js" -> {
-                val sw = """
-self.addEventListener('install', (e) => { self.skipWaiting(); });
-self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
-self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() => caches.match(e.request))); });
-""".trimIndent()
-                sendResponse(writer, 200, "application/javascript", sw)
-            }
-            method == "GET" && path.startsWith("/api/status") -> {
+            method == "POST" && path == "/api/power-settings" -> {
+                handlePowerSettingsUpdate(body)
                 sendResponse(writer, 200, "application/json", getStatusJson().toString())
             }
             method == "POST" && path.startsWith("/api/media/toggle") -> {
@@ -724,6 +822,49 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
         }
     }
 
+    private fun handlePowerSettingsUpdate(body: String) {
+        try {
+            val json = JSONObject(body)
+            if (json.has("batterySaverEnabled")) {
+                appFilterManager.isBatterySaverEnabled = json.getBoolean("batterySaverEnabled")
+            }
+            if (json.has("wakeScreenEnabled")) {
+                appFilterManager.isWakeScreenEnabled = json.getBoolean("wakeScreenEnabled")
+            }
+            if (json.has("autoBatterySaverEnabled")) {
+                appFilterManager.isAutoBatterySaverEnabled = json.getBoolean("autoBatterySaverEnabled")
+            }
+            if (json.has("autoBatterySaverThreshold")) {
+                appFilterManager.autoBatterySaverThreshold = json.getInt("autoBatterySaverThreshold")
+            }
+            if (json.has("offBodyPauseEnabled")) {
+                val enabled = json.getBoolean("offBodyPauseEnabled")
+                appFilterManager.isOffBodyPauseEnabled = enabled
+                AncsService.setOffBodyPauseEnabled(enabled)
+            }
+            if (json.has("quietHoursEnabled")) {
+                appFilterManager.isQuietHoursEnabled = json.getBoolean("quietHoursEnabled")
+            }
+            if (json.has("quietHoursStart")) {
+                AppFilterManager.parseHhMmToMinutes(json.getString("quietHoursStart"))?.let {
+                    appFilterManager.quietHoursStartMinutes = it
+                }
+            }
+            if (json.has("quietHoursEnd")) {
+                AppFilterManager.parseHhMmToMinutes(json.getString("quietHoursEnd"))?.let {
+                    appFilterManager.quietHoursEndMinutes = it
+                }
+            }
+            if (json.has("amsEnabled")) {
+                val enabled = json.getBoolean("amsEnabled")
+                appFilterManager.isAmsEnabled = enabled
+                AncsService.setAmsEnabled(enabled)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Power settings update error: ${e.message}")
+        }
+    }
+
     private fun getStatusJson(): JSONObject {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val watchBattery = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
@@ -747,6 +888,19 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
             put("healthTimestamp", health.timestamp)
             put("filterEnabled", appFilterManager.isFilterEnabled)
             put("timeoutRemainingSeconds", remainingTimeoutSec)
+
+            put("batterySaverEnabled", appFilterManager.isBatterySaverEnabled)
+            put("wakeScreenEnabled", appFilterManager.isWakeScreenEnabled)
+            put("effectiveBatterySaver", AncsService.isEffectiveBatterySaverNow())
+            put("autoBatterySaverEnabled", appFilterManager.isAutoBatterySaverEnabled)
+            put("autoBatterySaverThreshold", appFilterManager.autoBatterySaverThreshold)
+            put("offBodyPauseEnabled", appFilterManager.isOffBodyPauseEnabled)
+            put("isOnBody", AncsService.isWatchOnBody.value)
+            put("quietHoursEnabled", appFilterManager.isQuietHoursEnabled)
+            put("quietHoursStart", AppFilterManager.formatMinutesAsHhMm(appFilterManager.quietHoursStartMinutes))
+            put("quietHoursEnd", AppFilterManager.formatMinutesAsHhMm(appFilterManager.quietHoursEndMinutes))
+            put("quietHoursActiveNow", appFilterManager.isQuietHoursActiveNow())
+            put("amsEnabled", appFilterManager.isAmsEnabled)
 
             val media = AncsService.sharedMediaState.value
             put("media", JSONObject().apply {
@@ -774,16 +928,110 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
         }
     }
 
-    private fun sendResponse(writer: PrintWriter, code: Int, contentType: String, content: String) {
-        val statusText = if (code == 200) "OK" else if (code == 404) "Not Found" else "Error"
+    private fun sendResponse(
+        writer: PrintWriter,
+        code: Int,
+        contentType: String,
+        content: String,
+        extraHeaders: List<String> = emptyList()
+    ) {
+        val statusText = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            413 -> "Payload Too Large"
+            else -> "Internal Server Error"
+        }
         writer.print("HTTP/1.1 $code $statusText\r\n")
         writer.print("Content-Type: $contentType; charset=UTF-8\r\n")
         writer.print("Content-Length: ${content.toByteArray(Charsets.UTF_8).size}\r\n")
-        writer.print("Access-Control-Allow-Origin: *\r\n")
-        writer.print("Access-Control-Allow-Headers: *\r\n")
+        writer.print("Cache-Control: no-store\r\n")
+        extraHeaders.forEach { header ->
+            writer.print("$header\r\n")
+        }
         writer.print("Connection: close\r\n\r\n")
         writer.print(content)
         writer.flush()
+    }
+
+    private fun getPinLoginHtml(): String {
+        return """
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>WearNow • Masuk dengan PIN</title>
+<style>
+  body {
+    margin: 0; padding: 24px; min-height: 100vh; box-sizing: border-box;
+    display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0B0F19; color: #F8FAFC;
+  }
+  .card {
+    width: 100%; max-width: 360px; background: #161F30;
+    border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; padding: 24px;
+    text-align: center; box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .lock { font-size: 36px; margin-bottom: 8px; }
+  h1 { margin: 0 0 6px; font-size: 19px; }
+  p { margin: 0 0 18px; font-size: 13px; color: #94A3B8; line-height: 1.4; }
+  input {
+    width: 100%; box-sizing: border-box; padding: 14px; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.15); background: #0F172A; color: #F8FAFC;
+    font-size: 22px; font-weight: 700; letter-spacing: 6px; text-align: center; outline: none;
+  }
+  input:focus { border-color: #3B82F6; }
+  button {
+    width: 100%; margin-top: 12px; padding: 13px; border: none; border-radius: 12px;
+    background: #3B82F6; color: #FFF; font-size: 14px; font-weight: 700; cursor: pointer;
+  }
+  .err { margin-top: 10px; font-size: 12px; color: #F87171; min-height: 18px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="lock">🔐</div>
+    <h1>WearNow Controller</h1>
+    <p>Masukkan 6-digit PIN yang tampil di layar smartwatch Anda (atau pindai ulang QR Code di jam).</p>
+    <input id="pinInput" type="tel" inputmode="numeric" maxlength="6" placeholder="000000" autofocus>
+    <button id="loginBtn" onclick="submitPin()">Buka Dashboard</button>
+    <div id="errText" class="err"></div>
+  </div>
+<script>
+  document.getElementById('pinInput').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') submitPin();
+  });
+  async function submitPin() {
+    const pin = document.getElementById('pinInput').value.trim();
+    const err = document.getElementById('errText');
+    const btn = document.getElementById('loginBtn');
+    if (pin.length < 4) { err.innerText = 'Masukkan 6 digit PIN.'; return; }
+    btn.disabled = true;
+    err.innerText = '';
+    try {
+      const res = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pin })
+      });
+      if (res.ok) {
+        window.location.href = '/';
+      } else {
+        err.innerText = 'PIN salah. Cek PIN di layar jam.';
+        btn.disabled = false;
+      }
+    } catch (e) {
+      err.innerText = 'Gagal menghubungi smartwatch.';
+      btn.disabled = false;
+    }
+  }
+</script>
+</body>
+</html>
+        """.trimIndent()
     }
 
     private fun getPairingHtml(): String {
@@ -1077,6 +1325,80 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
     <button id="measureBtn" class="btn btn-primary" onclick="requestVitalsMeasurement()">
       💓 Ukur Detak Jantung Sekarang (15 Detik)
     </button>
+  </div>
+
+  <!-- SMART BATTERY & QUIET HOURS -->
+  <div class="card">
+    <div class="card-title">
+      <span>HEMAT BATERAI &amp; JAM TIDUR</span>
+      <span id="onBodyBadge" class="badge" style="background: rgba(16,185,129,0.15); color: var(--green);">Di Pergelangan</span>
+    </div>
+
+    <div class="app-item">
+      <div>
+        <div class="app-name">Mode Hemat Baterai</div>
+        <div class="app-id">Matikan overlay animasi penuh &amp; jaga getaran ringan</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="powerSaverToggle" onchange="updatePowerSetting({ batterySaverEnabled: this.checked })">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="app-item">
+      <div>
+        <div class="app-name">Auto-Hemat (&lt; 20% Baterai)</div>
+        <div class="app-id">Aktif otomatis saat baterai jam menipis &amp; tidak di-charge</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="autoBatterySaverToggle" onchange="updatePowerSetting({ autoBatterySaverEnabled: this.checked })">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="app-item">
+      <div>
+        <div class="app-name">Off-Body Auto-Pause</div>
+        <div class="app-id">Diamkan layar &amp; getar saat jam dilepas di meja</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="offBodyPauseToggle" onchange="updatePowerSetting({ offBodyPauseEnabled: this.checked })">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="app-item">
+      <div>
+        <div class="app-name">Kontrol Media iPhone (AMS)</div>
+        <div class="app-id">Matikan jika hanya butuh notifikasi agar trafik BLE lebih irit</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="amsEnabledToggle" onchange="updatePowerSetting({ amsEnabled: this.checked })">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="app-item" style="border-bottom: none;">
+      <div>
+        <div class="app-name">Jam Tidur (Quiet Hours)</div>
+        <div id="quietHoursStatusTxt" class="app-id">Tidak menyalakan layar &amp; getar pada rentang waktu ini</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="quietHoursToggle" onchange="updatePowerSetting({ quietHoursEnabled: this.checked })">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="grid-2" style="margin-top: 8px;">
+      <div>
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Mulai Tidur</div>
+        <input type="time" id="quietStartInput" class="input-text" style="margin-bottom: 0;" onchange="updatePowerSetting({ quietHoursStart: this.value })">
+      </div>
+      <div>
+        <div style="font-size: 11px; color: var(--muted); margin-bottom: 4px;">Bangun</div>
+        <input type="time" id="quietEndInput" class="input-text" style="margin-bottom: 0;" onchange="updatePowerSetting({ quietHoursEnd: this.value })">
+      </div>
+    </div>
   </div>
 
   <!-- QUICK REMOTE ACTIONS -->
@@ -1455,6 +1777,10 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
   async function fetchStatus() {
     try {
       const res = await fetch('/api/status');
+      if (res.status === 401) {
+        window.location.reload();
+        return;
+      }
       const data = await res.json();
 
       document.getElementById('statusBadge').className = data.connected ? 'badge badge-connected' : 'badge badge-disconnected';
@@ -1478,6 +1804,32 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
         document.getElementById('timeoutRemaining').innerText = m + 'm ' + s + 's';
       }
 
+      if (document.getElementById('powerSaverToggle')) {
+        document.getElementById('powerSaverToggle').checked = !!data.batterySaverEnabled;
+        document.getElementById('autoBatterySaverToggle').checked = !!data.autoBatterySaverEnabled;
+        document.getElementById('offBodyPauseToggle').checked = !!data.offBodyPauseEnabled;
+        document.getElementById('amsEnabledToggle').checked = !!data.amsEnabled;
+        document.getElementById('quietHoursToggle').checked = !!data.quietHoursEnabled;
+
+        const qStart = document.getElementById('quietStartInput');
+        const qEnd = document.getElementById('quietEndInput');
+        if (document.activeElement !== qStart && data.quietHoursStart) qStart.value = data.quietHoursStart;
+        if (document.activeElement !== qEnd && data.quietHoursEnd) qEnd.value = data.quietHoursEnd;
+
+        const onBodyBadge = document.getElementById('onBodyBadge');
+        if (onBodyBadge) {
+          onBodyBadge.innerText = data.isOnBody ? 'Di Pergelangan' : 'Dilepas (Pause)';
+          onBodyBadge.style.color = data.isOnBody ? 'var(--green)' : '#F59E0B';
+          onBodyBadge.style.background = data.isOnBody ? 'rgba(16,185,129,0.15)' : 'rgba(245,158,11,0.15)';
+        }
+        const quietStatus = document.getElementById('quietHoursStatusTxt');
+        if (quietStatus) {
+          quietStatus.innerText = data.quietHoursActiveNow
+            ? 'Aktif sekarang — notifikasi masuk diam-diam ke tray'
+            : 'Tidak menyalakan layar & getar pada rentang waktu ini';
+        }
+      }
+
       document.getElementById('filterMaster').checked = data.filterEnabled;
       allKnownApps = data.knownApps || [];
       renderApps();
@@ -1485,6 +1837,21 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
       document.getElementById('statusBadge').className = 'badge badge-disconnected';
       document.getElementById('statusBadge').innerHTML = '○ Offline (Server Sleep)';
     }
+  }
+
+  async function updatePowerSetting(payload) {
+    try {
+      const res = await fetch('/api/power-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (res.status === 401) {
+        window.location.reload();
+        return;
+      }
+      await fetchStatus();
+    } catch(e) {}
   }
 
   function setAppCategory(cat, btn) {
@@ -2015,6 +2382,9 @@ self.addEventListener('fetch', (e) => { e.respondWith(fetch(e.request).catch(() 
   }
 
   // INITIAL RUN
+  if (window.location.search.indexOf('pin=') !== -1) {
+    window.history.replaceState(null, '', '/');
+  }
   fetchStatus();
   fetchOtaStatus();
   fetchNotifs();

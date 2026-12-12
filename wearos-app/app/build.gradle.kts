@@ -22,8 +22,8 @@ fun resolveConfigValue(key: String): String? {
     return localKeystoreProps.getProperty(key)?.takeIf { it.isNotBlank() }
 }
 
-val otaVersionCode = resolveConfigValue("OTA_VERSION_CODE")?.toIntOrNull() ?: 1
-val otaVersionName = resolveConfigValue("OTA_VERSION_NAME") ?: "1.0.0"
+val otaVersionCode = resolveConfigValue("OTA_VERSION_CODE")?.toIntOrNull() ?: 2
+val otaVersionName = resolveConfigValue("OTA_VERSION_NAME") ?: "1.0.1"
 val otaGithubOwner = resolveConfigValue("OTA_GITHUB_OWNER") ?: "drbayukresna"
 val otaGithubRepo = resolveConfigValue("OTA_GITHUB_REPO") ?: "WearNow"
 

@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Vibrator
@@ -30,6 +31,7 @@ import com.wearos.ancsbridge.data.AppDatabase
 import com.wearos.ancsbridge.data.NotificationEntity
 import com.wearos.ancsbridge.health.HealthDataManager
 import com.wearos.ancsbridge.health.HealthRecord
+import com.wearos.ancsbridge.health.OffBodyDetector
 import com.wearos.ancsbridge.model.AncsEvent
 import com.wearos.ancsbridge.model.AncsNotification
 import com.wearos.ancsbridge.model.AppFilterManager
@@ -116,6 +118,12 @@ class AncsService : Service() {
         private val _sharedMediaState = MutableStateFlow(MediaState())
         val sharedMediaState: StateFlow<MediaState> = _sharedMediaState.asStateFlow()
 
+        private val _webServerPin = MutableStateFlow<String?>(null)
+        val webServerPin: StateFlow<String?> = _webServerPin.asStateFlow()
+
+        private val _isWatchOnBody = MutableStateFlow(true)
+        val isWatchOnBody: StateFlow<Boolean> = _isWatchOnBody.asStateFlow()
+
         fun measureVitals(durationSeconds: Int = 15) {
             instance?.healthDataManager?.measureVitalsOnDemand(durationSeconds)
         }
@@ -132,6 +140,26 @@ class AncsService : Service() {
                 if (target) s.wearWebServer.start() else s.wearWebServer.stop()
             }
         }
+
+        fun setAmsEnabled(enabled: Boolean) {
+            instance?.let { s ->
+                s.connectionManager.setAmsEnabled(enabled)
+                if (!enabled) {
+                    _sharedMediaState.value = MediaState()
+                }
+            }
+        }
+
+        fun setOffBodyPauseEnabled(enabled: Boolean) {
+            instance?.let { s ->
+                s.appFilterManager.isOffBodyPauseEnabled = enabled
+                if (s::offBodyDetector.isInitialized) {
+                    if (enabled) s.offBodyDetector.start() else s.offBodyDetector.stop()
+                }
+            }
+        }
+
+        fun isEffectiveBatterySaverNow(): Boolean = instance?.isEffectiveBatterySaver() ?: false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -141,6 +169,7 @@ class AncsService : Service() {
     private lateinit var vibrator: Vibrator
     private lateinit var appFilterManager: AppFilterManager
     private lateinit var healthDataManager: HealthDataManager
+    private lateinit var offBodyDetector: OffBodyDetector
     private lateinit var database: AppDatabase
     private lateinit var wearWebServer: WearWebServer
 
@@ -215,8 +244,18 @@ class AncsService : Service() {
         try {
             wearWebServer = WearWebServer(this)
             scope.launch { wearWebServer.isRunningFlow.collect { _isWebServerRunning.value = it } }
+            scope.launch { wearWebServer.sessionPinFlow.collect { _webServerPin.value = it } }
         } catch (e: Exception) {
             Log.w(TAG, "WearWebServer init error: $e")
+        }
+        try {
+            offBodyDetector = OffBodyDetector(this)
+            scope.launch { offBodyDetector.isOnBody.collect { _isWatchOnBody.value = it } }
+            if (appFilterManager.isOffBodyPauseEnabled) {
+                offBodyDetector.start()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "OffBodyDetector init error: $e")
         }
         scope.launch {
             connectionManager.iphoneBatteryLevel.collect { level ->
@@ -409,6 +448,7 @@ class AncsService : Service() {
             unregisterReceiver(connectionManager.bondStateReceiver)
         } catch (_: IllegalArgumentException) { }
         try { if (::healthDataManager.isInitialized) { healthDataManager.destroy() } } catch (_: Exception) {}
+        try { if (::offBodyDetector.isInitialized) { offBodyDetector.stop() } } catch (_: Exception) {}
         try { if (::wearWebServer.isInitialized) { wearWebServer.stop() } } catch (_: Exception) {}
         connectionManager.destroy()
         attributeRequestQueue.close()
@@ -861,10 +901,18 @@ class AncsService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val batterySaver = appFilterManager.isBatterySaverEnabled && uid < 900_000L
+        val isTestNotification = uid >= 900_000L
+        val effectiveBatterySaver = if (isTestNotification) false else isEffectiveBatterySaver()
+        val offBodyPaused = !isTestNotification &&
+            appFilterManager.isOffBodyPauseEnabled &&
+            ::offBodyDetector.isInitialized &&
+            !offBodyDetector.isOnBody.value
+        val quietHoursPaused = !isTestNotification && appFilterManager.isQuietHoursActiveNow()
+        val suppressInterruptions = offBodyPaused || quietHoursPaused
+
         val canDrawOverlays = Settings.canDrawOverlays(this)
         val isAppVisible = MainActivity.isInForeground || AppleWatchNotificationActivity.isShowing
-        val canDirectLaunchOverlay = !batterySaver && (canDrawOverlays || isAppVisible)
+        val canDirectLaunchOverlay = !effectiveBatterySaver && !suppressInterruptions && (canDrawOverlays || isAppVisible)
 
         var overlayLaunchedDirectly = false
         if (canDirectLaunchOverlay) {
@@ -880,10 +928,10 @@ class AncsService : Service() {
             }
         }
 
-        // If the animated Apple Watch overlay is already showing on screen, mirror silently into the
-        // Wear OS tray (CHANNEL_TRAY_MIRROR) so SystemUI doesn't draw a duplicate heads-up popup over it.
-        // Otherwise, post to the IMPORTANCE_HIGH channel with MessagingStyle + setFullScreenIntent!
-        val targetChannel = if (overlayLaunchedDirectly) {
+        // If the animated Apple Watch overlay is already showing on screen (or suppressed by
+        // off-body / quiet hours), mirror silently into CHANNEL_TRAY_MIRROR so SystemUI
+        // stores the notification without buzzing or popping over the active overlay.
+        val targetChannel = if (overlayLaunchedDirectly || suppressInterruptions) {
             AncsApplication.CHANNEL_TRAY_MIRROR
         } else {
             alertChannelId
@@ -931,7 +979,7 @@ class AncsService : Service() {
             builder.setStyle(messagingStyle)
         }
 
-        if (!overlayLaunchedDirectly) {
+        if (!overlayLaunchedDirectly && !suppressInterruptions) {
             builder
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setSound(Settings.System.DEFAULT_NOTIFICATION_URI)
@@ -984,7 +1032,7 @@ class AncsService : Service() {
             activeNotificationIds.addLast(notifId)
         }
 
-        if (!overlayLaunchedDirectly && !batterySaver) {
+        if (!overlayLaunchedDirectly && !effectiveBatterySaver && !suppressInterruptions) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
             val wasNonInteractive = (pm?.isInteractive == false) || (km?.isKeyguardLocked == true)
@@ -1005,12 +1053,33 @@ class AncsService : Service() {
         }
 
         // Apple Watch Taptic double-tap with per-conversation rate limit
-        val now = System.currentTimeMillis()
-        val lastVibe = lastGroupVibrationMap[convKey] ?: 0L
-        if (now - lastVibe >= 2_500L) {
-            lastGroupVibrationMap[convKey] = now
-            HapticManager.playMessageHaptic(this)
+        if (!suppressInterruptions) {
+            val now = System.currentTimeMillis()
+            val lastVibe = lastGroupVibrationMap[convKey] ?: 0L
+            if (now - lastVibe >= 2_500L) {
+                lastGroupVibrationMap[convKey] = now
+                HapticManager.playMessageHaptic(this)
+            }
+        } else {
+            Log.d(
+                TAG,
+                "Notification mirrored silently (offBodyPaused=$offBodyPaused, quietHours=$quietHoursPaused)"
+            )
         }
+    }
+
+    private fun isEffectiveBatterySaver(): Boolean {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val rawCapacity = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val batteryPercent = if (rawCapacity != null && rawCapacity in 1..100) rawCapacity else null
+        val isCharging = bm?.isCharging == true
+        return AppFilterManager.isEffectiveBatterySaverActive(
+            manualEnabled = appFilterManager.isBatterySaverEnabled,
+            autoEnabled = appFilterManager.isAutoBatterySaverEnabled,
+            batteryPercent = batteryPercent,
+            isCharging = isCharging,
+            threshold = appFilterManager.autoBatterySaverThreshold
+        )
     }
 
     private fun triggerSampleAppleWatchNotification() {
